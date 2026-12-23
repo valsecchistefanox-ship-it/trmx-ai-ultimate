@@ -25,9 +25,18 @@ def _stage_release(source: Path, parent: Path) -> Path:
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
         shutil.copy2(source / "pyproject.toml", stage / "pyproject.toml")
-        readme = source / "README.md"
-        if readme.exists():
-            shutil.copy2(readme, stage / "README.md")
+        for name in ("README.md", "INSTALL.md", "CHANGELOG.md", "install-termux.sh"):
+            document = source / name
+            if document.is_file():
+                shutil.copy2(document, stage / name)
+        for name in ("tests", "docs"):
+            directory = source / name
+            if directory.is_dir():
+                shutil.copytree(
+                    directory,
+                    stage / name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         termux_launcher = source / "termux" / "aihub"
         if termux_launcher.exists():
             termux_dir = stage / "termux"
@@ -39,9 +48,14 @@ def _stage_release(source: Path, parent: Path) -> Path:
         launcher = bin_dir / "trmxai"
         launcher.write_text(
             "#!/bin/sh\n"
-            "SCRIPT=$(readlink -f -- \"$0\")\n"
+            "SCRIPT=$0\n"
+            "while [ -L \"$SCRIPT\" ]; do\n"
+            "  SCRIPT_DIR=$(CDPATH= cd -- \"$(dirname -- \"$SCRIPT\")\" && pwd)\n"
+            "  LINK=$(readlink \"$SCRIPT\")\n"
+            "  case \"$LINK\" in /*) SCRIPT=$LINK ;; *) SCRIPT=$SCRIPT_DIR/$LINK ;; esac\n"
+            "done\n"
             "BASE=$(CDPATH= cd -- \"$(dirname -- \"$SCRIPT\")/..\" && pwd)\n"
-            "PYTHONPATH=\"$BASE${PYTHONPATH:+:$PYTHONPATH}\" exec python3 -m trmxai.cli \"$@\"\n",
+            "PYTHONPATH=\"$BASE${PYTHONPATH:+:$PYTHONPATH}\" exec python3 -P -m trmxai.cli \"$@\"\n",
             encoding="utf-8",
         )
         launcher.chmod(0o755)
@@ -71,9 +85,14 @@ def install_release(source: Path, target: Path) -> Path:
 
 def update_release(source: Path, target: Path) -> tuple[Path, Path]:
     source = _validate_source(source)
-    target = target.expanduser().resolve(strict=True)
+    target = target.expanduser().absolute()
+    if target.is_symlink():
+        raise ValueError(f"Refusing to update through a symlink: {target}")
+    target = target.resolve(strict=True)
     if not target.is_dir() or not (target / "trmxai" / "cli.py").is_file():
         raise ValueError(f"Not an installed TRMX release: {target}")
+    if (target / ".git").exists():
+        raise ValueError(f"Refusing to replace a source checkout: {target}")
     backup = target.with_name(f"{target.name}.backup-{time.strftime('%Y%m%d%H%M%S')}-{time.time_ns() % 1_000_000:06d}")
     if backup.exists() or backup.is_symlink():
         raise FileExistsError(f"Update backup already exists: {backup}")
@@ -142,6 +161,12 @@ def uninstall_release(target: Path, *, confirmed: bool = False) -> Path:
             link = Path("/usr/local/bin") / name
             if link.is_symlink() and link.resolve(strict=False) == expected:
                 owned_links.append(link)
+    prefix = os.environ.get("PREFIX")
+    install_root = os.environ.get("TRMXAI_INSTALL_ROOT")
+    if prefix and install_root and Path(install_root).resolve(strict=False) == target:
+        link = Path(prefix) / "bin" / "trmxai"
+        if link.is_symlink() and link.resolve(strict=False) == target / "bin" / "trmxai":
+            owned_links.append(link)
     termux_launcher = Path("/data/data/com.termux/files/usr/bin/aihub")
     expected_termux = (
         "#!/data/data/com.termux/files/usr/bin/sh\n"

@@ -1,30 +1,36 @@
-# TRMX AI ULTIMATE — Release 0.2.0
+# TRMX AI ULTIMATE 0.3.0 — Release report
 
-## Validation
+## Status
 
-- **Test suite:** 29 passed, 0 failed.
-- Python compile check, CLI help, diagnostics, shell syntax and `git diff --check`: passed.
-- Provider behavior tested with an in-process HTTP mock; no external provider/API request or paid call was made.
-- Tests cover AES-GCM credential storage, endpoint validation, consent gates, model routing, usage/budget reservations, local RAG indexing and secret exclusion, agent handoffs, plugin approval, reminders, npm-audit consent, install/update/rollback/quarantine, CLI launchers, backup/restore and secrets scanning.
-- Agent adapters were checked against locally installed CLI help. No real CLI authentication or model response was tested.
+The native-Termux installer and update path are implemented and covered by automated isolated tests. **Native Termux installation and launch have not been tested on the actual Android device. This report does not certify on-device compatibility.**
+
+## Environment used
+
+- Host kernel: aarch64 Linux 6.17 in Ubuntu PRoot-Distro.
+- The Termux-built Python 3.13.13 runtime reported `sys.platform == "android"`; Python 3.12.3 was also used by the installed CLI in Ubuntu PRoot.
+- SQLite FTS5 and Python `fcntl.flock` were available.
+- `PREFIX` was unset in the active shell; `trmxai doctor` reported `android-proot`, `termux_native: false`, `architecture: aarch64`.
+- PRoot was detected by diagnostics. The installer was not run against a real Termux prefix; its missing-`PREFIX` refusal path was tested, and successful installs were exercised only in isolated fake-prefix directories.
 
 ## Implemented
 
-- Provider endpoints, explicit connection/model discovery, OpenAI-compatible/Anthropic/Gemini/Ollama chat adapters, AES-GCM credential vault, HTTP redirect and endpoint guards.
-- Manual model profiles and deterministic routing; paid requests require consent, configured prices and budget limits, or explicit unknown-cost consent plus a daily unknown-request cap. Concurrent requests reserve budget before dispatch.
-- Token/cost usage records; local SQLite FTS project index that excludes obvious credential files and secret-bearing text.
-- Plan-only Gemini, Copilot and Antigravity adapters with external-data, paid-usage and unknown-cost consent. Sequential multi-agent handoffs preserve private output artifacts and evidence.
-- Local manifest plugins with approval to execute; reminders are stored and listed when due but do not run as background jobs.
-- Local dependency inventory and opt-in `npm audit`; update, rollback and quarantine-style uninstall preserve recoverable files.
+- `install-termux.sh`: checks native Termux, ARM64, Python 3.11+, Android system tools, `termux-info`, file locking, and SQLite FTS5; installs only Python if it is missing; stages, smoke-tests, and verifies app files; does not overwrite unknown commands or directories; repeated unchanged installs are no-ops; upgrades retain a backup.
+- Native launcher at `$PREFIX/bin/trmxai`, app files at `$PREFIX/opt/trmx-ai-ultimate`, and environment-aware install/update/rollback targets. `termux/aihub` no longer invokes Ubuntu PRoot.
+- `trmxai test`, improved Termux/PRoot diagnostics, and HTTPS GitHub stable-release updates. Updates reject unsafe archive members, check release/package versions, run compile and unit tests before activation, and preserve the previous install.
+- Updated 0.3.0 package metadata, README, install instructions, changelog, and provider/runtime limitations. No runtime third-party Python package is required.
 
-## Environment and remaining limits
+## Validation actually performed
 
-- Validated on `aarch64`, Ubuntu PRoot-Distro, Python 3.12.3, Node 22.24.0, npm 10.9.9, Bun 1.4.5, Git 2.43.0 and PRoot-Distro 5.3.0.
-- Production remains `/root/trmx-ai-ultimate`; development and tests are `/root/trmx-ai-ultimate-dev` and `/root/trmx-ai-ultimate-test`.
-- Native Termux-to-Proot launcher execution and reboot persistence remain unverified from this PRoot session.
-- Agent execution is plan/review-only; no autonomous file editing, parallel agent run, retry loop or real authentication check is implemented.
-- Provider prices and free/premium classifications are entered by the user, not fetched or independently verified. Token estimates are approximate. Provider live calls, real `npm audit`, Python vulnerability feeds and broad static analysis were not run.
-- Memory indexing is local and manually refreshed; there are no embeddings or automatic change watcher. Scheduler entries are reminders, not autonomous jobs. Plugins are local-only; there is no remote marketplace.
-- Rollback and uninstall were tested in isolated temporary installations; production rollback/uninstall was not invoked. Uninstall preserves the installation as a sibling archive and leaves application config/credentials intact.
+- **39 unit/integration tests passed**, including provider HTTP mocks, budgets, credential permissions, memory and secret exclusion, plugins, agent handoffs, rollback, restore, update gating, archive traversal rejection, Android/PRoot detection, isolated Termux installation, idempotency, upgrade backup, tamper repair, command-conflict preservation, and PRoot refusal.
+- Test suite passed under both the Android-built Python 3.13.13 process inside PRoot and the installed CLI's Python 3.12.3 runtime.
+- `compileall`, shell syntax checks, CLI `--version`/`--help`, menu, doctor, backup smoke test, and an isolated `trmxai test` run passed.
+- A `py3-none-any` wheel built successfully using temporary PEP 517 build dependencies.
+- GitHub release-update behavior was tested with mocked release metadata/archive; no live update download was performed. Provider behavior used a local HTTP mock; no real API key, agent authentication, or paid/live provider call was used.
 
-No API key or real provider credential was included in this repository or test data.
+## Not validated on the actual device
+
+- Running `./install-termux.sh` in native Termux, invoking `$PREFIX/bin/trmxai`, closing/reopening Termux, or reboot persistence.
+- Android-native `pkg install python` recovery path, native FTS5/file-lock behavior on the target device, and Android shared-storage permissions.
+- Live GitHub release update after publishing 0.3.0, provider connectivity, or agent responses.
+
+On-device verification instructions are in [INSTALL.md](../INSTALL.md). Until those commands pass in native Termux and doctor reports `termux_native: true`, native compatibility remains unverified.

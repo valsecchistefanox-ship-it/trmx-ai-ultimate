@@ -1,3 +1,4 @@
 #!/data/data/com.termux/files/usr/bin/sh
 set -eu
-exec /data/data/com.termux/files/usr/bin/proot-distro login ubuntu -- /root/trmx-ai-ultimate/bin/aihub "$@"
+: "${PREFIX:?Run aihub from native Termux, not Ubuntu PRoot.}"
+exec "$PREFIX/bin/trmxai" "$@"

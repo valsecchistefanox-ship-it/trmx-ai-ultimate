@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trmx-ai-ultimate"
-version = "0.2.0"
-description = "Local-first AI command center for Termux and Ubuntu Proot"
+version = "0.3.0"
+description = "Local-first AI command center for native Termux on Android ARM64"
 requires-python = ">=3.11"
 dependencies = []
 

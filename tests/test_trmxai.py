@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from trmxai import agents, budget, cli, config, installer, memory, orchestrator, plugins, projects, providers, router, scheduler, security, team
+from trmxai import agents, budget, cli, config, installer, memory, orchestrator, plugins, projects, providers, release_update, router, scheduler, security, team
 
 
 class ConfigTests(unittest.TestCase):
@@ -32,6 +32,37 @@ class ConfigTests(unittest.TestCase):
             (Path(directory) / "config.json").write_text(json.dumps({"budget": {"daily": 2.0}}))
             self.assertEqual(config.load_config()["budget"]["daily"], 2.0)
             self.assertEqual(config.load_config()["budget"]["unknown_calls_daily"], 0)
+
+
+class TermuxEnvironmentTests(unittest.TestCase):
+    def test_doctor_distinguishes_native_termux_from_proot(self):
+        prefix = "/data/data/com.termux/files/usr"
+        native = cli.detect_environment(
+            prefix=prefix,
+            proot=False,
+            termux_info_available=True,
+            android=True,
+            machine="aarch64",
+        )
+        self.assertEqual(native["environment"], "termux-native")
+        self.assertTrue(native["termux_native"])
+        proot = cli.detect_environment(
+            prefix=prefix,
+            proot=True,
+            termux_info_available=True,
+            android=True,
+            machine="aarch64",
+        )
+        self.assertEqual(proot["environment"], "android-proot")
+        self.assertFalse(proot["termux_native"])
+
+    def test_test_command_is_registered_and_isolates_state(self):
+        self.assertEqual(cli.build_parser().parse_args(["test"]).command, "test")
+        with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(cli._run_test_suite(), 0)
+        env = run.call_args.kwargs["env"]
+        self.assertIn("TRMXAI_HOME", env)
+        self.assertNotIn("OPENAI_API_KEY", env)
 
 
 class RouterTests(unittest.TestCase):
@@ -133,6 +164,7 @@ class ProviderTests(unittest.TestCase):
             vault = (Path(directory) / "credentials.enc").read_text()
             self.assertNotIn(secret, vault)
             self.assertEqual(providers.read_key("openai"), secret)
+            self.assertEqual((Path(directory) / "credentials.key").stat().st_mode & 0o777, 0o600)
             self.assertTrue(providers.remove_key("openai"))
             self.assertFalse(providers.has_key("openai"))
 
@@ -402,7 +434,7 @@ class InstallerTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(version.returncode, 0)
-            self.assertEqual(version.stdout.strip(), "0.2.0")
+            self.assertEqual(version.stdout.strip(), "0.3.0")
             global_bin = Path(directory) / "global-bin"
             global_bin.mkdir()
             global_command = global_bin / "trmxai"
@@ -414,7 +446,7 @@ class InstallerTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(linked_version.returncode, 0, linked_version.stderr)
-            self.assertEqual(linked_version.stdout.strip(), "0.2.0")
+            self.assertEqual(linked_version.stdout.strip(), "0.3.0")
             menu = subprocess.run(
                 [str(target / "bin" / "aihub")],
                 input="q\n",
@@ -451,15 +483,193 @@ class InstallerTests(unittest.TestCase):
 
 
 class TermuxLauncherTests(unittest.TestCase):
-    def test_launcher_is_valid_shell_and_targets_ubuntu_release(self):
+    def test_launcher_is_valid_shell_and_uses_native_termux_command(self):
         launcher = ROOT / "termux" / "aihub"
         shell = shutil.which("sh")
         self.assertIsNotNone(shell)
         result = subprocess.run([shell, "-n", str(launcher)], check=False)
         self.assertEqual(result.returncode, 0)
         content = launcher.read_text()
-        self.assertIn("proot-distro login ubuntu --", content)
-        self.assertIn("/root/trmx-ai-ultimate/bin/aihub", content)
+        self.assertIn('"$PREFIX/bin/trmxai"', content)
+        self.assertNotIn("proot-distro", content)
+
+
+class TermuxInstallerTests(unittest.TestCase):
+    def _run_installer(self, prefix, source=ROOT):
+        shell = shutil.which("sh")
+        env = {
+            **os.environ,
+            "TRMXAI_TEST_MODE": "1",
+            "TRMXAI_TEST_PREFIX": str(prefix),
+        }
+        return subprocess.run(
+            [shell, str(source / "install-termux.sh")],
+            cwd=source,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    def _make_prefix(self, path):
+        (path / "bin").mkdir(parents=True)
+        (path / "bin" / "sh").symlink_to(shutil.which("sh"))
+
+    def test_isolated_termux_install_and_repeated_run_are_safe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "prefix"
+            self._make_prefix(prefix)
+            first = self._run_installer(prefix)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            app = prefix / "opt" / "trmx-ai-ultimate"
+            self.assertTrue((app / "trmxai" / "cli.py").is_file())
+            command = prefix / "bin" / "trmxai"
+            self.assertTrue(command.is_symlink())
+            launched = subprocess.run(
+                [str(command), "--version"], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(launched.returncode, 0, launched.stderr)
+            self.assertEqual(launched.stdout.strip(), "0.3.0")
+            second = self._run_installer(prefix)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn("already installed", second.stdout)
+            self.assertEqual(list((prefix / "opt").glob("trmx-ai-ultimate.backup-*")), [])
+
+    def test_upgrade_retains_previous_termux_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prefix = base / "prefix"
+            self._make_prefix(prefix)
+            first = self._run_installer(prefix)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            source = base / "release"
+
+            def ignore(path, names):
+                return {name for name in names if name in {".git", ".backup", "bin", "__pycache__"}}
+
+            shutil.copytree(ROOT, source, ignore=ignore)
+            (source / "trmxai" / "__init__.py").write_text('"""TRMX AI ULTIMATE."""\n\n__version__ = "0.3.1"\n')
+            metadata = (source / "pyproject.toml").read_text()
+            (source / "pyproject.toml").write_text(metadata.replace('version = "0.3.0"', 'version = "0.3.1"'))
+            updated = self._run_installer(prefix, source)
+            self.assertEqual(updated.returncode, 0, updated.stderr)
+            self.assertIn("Previous installation retained", updated.stdout)
+            self.assertEqual(
+                subprocess.run([str(prefix / "bin" / "trmxai"), "--version"], capture_output=True, text=True).stdout.strip(),
+                "0.3.1",
+            )
+            self.assertEqual(len(list((prefix / "opt").glob("trmx-ai-ultimate.backup-*"))), 1)
+
+    def test_reinstall_repairs_a_tampered_managed_install_and_keeps_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "prefix"
+            self._make_prefix(prefix)
+            installed = self._run_installer(prefix)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            app = prefix / "opt" / "trmx-ai-ultimate"
+            (app / "trmxai" / "cli.py").write_text("tampered\n")
+            repaired = self._run_installer(prefix)
+            self.assertEqual(repaired.returncode, 0, repaired.stderr)
+            self.assertIn("Previous installation retained", repaired.stdout)
+            self.assertIn("Command-line entry point", (app / "trmxai" / "cli.py").read_text())
+            self.assertEqual(len(list((prefix / "opt").glob("trmx-ai-ultimate.backup-*"))), 1)
+
+    def test_unknown_command_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "prefix"
+            self._make_prefix(prefix)
+            command = prefix / "bin" / "trmxai"
+            command.write_text("custom command\n")
+            result = self._run_installer(prefix)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("was not changed", result.stderr)
+            self.assertEqual(command.read_text(), "custom command\n")
+            self.assertFalse((prefix / "opt" / "trmx-ai-ultimate").exists())
+
+    def test_native_installer_refuses_missing_termux_prefix_without_mutation(self):
+        env = {**os.environ, "PREFIX": "", "TRMXAI_TEST_MODE": "0"}
+        result = subprocess.run(
+            [shutil.which("sh"), str(ROOT / "install-termux.sh")],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("native Termux", result.stderr)
+
+
+class ReleaseUpdateTests(unittest.TestCase):
+    def test_update_does_not_replace_install_when_release_tests_fail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "installed"
+            installer.install_release(ROOT, target)
+            with patch.object(release_update, "__version__", "0.2.0"), patch.object(
+                release_update, "_run_release_tests", side_effect=RuntimeError("test failure")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "test failure"):
+                    release_update.update_from_source(ROOT, target)
+            version = subprocess.run(
+                [str(target / "bin" / "trmxai"), "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(version.stdout.strip(), "0.3.0")
+            self.assertEqual(list(Path(directory).glob("installed.backup-*")), [])
+
+    def test_github_release_update_tests_and_backs_up_before_activation(self):
+        from io import BytesIO
+        import tarfile
+
+        archive = BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+            for name in (
+                "pyproject.toml", "README.md", "INSTALL.md", "CHANGELOG.md",
+                "install-termux.sh", "trmxai", "tests", "docs", "termux",
+            ):
+                path = ROOT / name
+                paths = [path] if path.is_file() else sorted(path.rglob("*"))
+                for item in paths:
+                    if not item.is_file() or "__pycache__" in item.parts or ".git" in item.parts:
+                        continue
+                    relative = item.relative_to(ROOT).as_posix()
+                    bundle.add(item, arcname=f"release-root/{relative}", recursive=False)
+        metadata = json.dumps({
+            "tag_name": "v0.3.0",
+            "tarball_url": "https://api.github.com/repos/valsecchistefanox-ship-it/trmx-ai-ultimate/tarball/v0.3.0",
+            "draft": False,
+            "prerelease": False,
+        }).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "installed"
+            installer.install_release(ROOT, target)
+            with patch.object(release_update, "__version__", "0.2.0"), patch.object(
+                release_update, "_request_bytes", side_effect=[(metadata, release_update.API_URL), (archive.getvalue(), "https://codeload.github.com/release.tar.gz")]
+            ) as request, patch.object(release_update, "_run_release_tests") as run_tests:
+                result = release_update.update_from_github(target)
+            self.assertIsNotNone(result)
+            self.assertEqual(result[0], target)
+            self.assertTrue(result[1].is_dir())
+            self.assertEqual(result[2], "v0.3.0")
+            run_tests.assert_called_once()
+            self.assertEqual(request.call_count, 2)
+
+    def test_release_archive_rejects_path_traversal(self):
+        from io import BytesIO
+        import tarfile
+
+        archive = BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+            member = tarfile.TarInfo("release/../outside")
+            member.size = 1
+            bundle.addfile(member, BytesIO(b"x"))
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(RuntimeError, "unsafe archive path"):
+                release_update._extract_archive(archive.getvalue(), Path(directory) / "source")
 
 
 if __name__ == "__main__":

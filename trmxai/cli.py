@@ -8,14 +8,20 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from . import __version__
-from . import agents, budget, config, memory, orchestrator, plugins, projects, providers, router, scheduler, security, team
-from .installer import install_release, rollback_release, uninstall_release, update_release
+from . import agents, budget, config, memory, orchestrator, plugins, projects, providers, release_update, router, scheduler, security, team
+from .installer import install_release, rollback_release, uninstall_release
+
+
+TERMUX_PREFIX_PATTERN = re.compile(r"^/data/(?:data|user/0)/[^/]+/files/usr$")
 
 
 MODELS: list[dict[str, Any]] = [
@@ -27,15 +33,68 @@ def _json(data: Any) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+def detect_environment(
+    *,
+    prefix: str | None = None,
+    proot: bool | None = None,
+    termux_info_available: bool | None = None,
+    android: bool | None = None,
+    machine: str | None = None,
+) -> dict[str, Any]:
+    prefix = os.environ.get("PREFIX", "") if prefix is None else prefix
+    machine = platform.machine() if machine is None else machine
+    if proot is None:
+        try:
+            proot = "proot" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError:
+            proot = False
+    if termux_info_available is None:
+        termux_info_available = bool(shutil.which("termux-info")) or (
+            bool(prefix) and (Path(prefix) / "bin" / "termux-info").is_file()
+        )
+    if android is None:
+        android = sys.platform == "android" or "ANDROID_ROOT" in os.environ
+    resolved_prefix = os.path.realpath(prefix) if prefix else ""
+    native_termux = bool(
+        android
+        and not proot
+        and machine in {"aarch64", "arm64"}
+        and TERMUX_PREFIX_PATTERN.fullmatch(resolved_prefix)
+        and termux_info_available
+    )
+    environment = (
+        "termux-native"
+        if native_termux
+        else "android-proot"
+        if android and proot
+        else "android"
+        if android
+        else "linux-proot"
+        if proot
+        else "linux"
+    )
+    return {
+        "environment": environment,
+        "android": bool(android),
+        "proot": bool(proot),
+        "termux_native": native_termux,
+        "termux_info_available": bool(termux_info_available),
+        "termux_prefix": resolved_prefix or None,
+        "architecture": machine,
+    }
+
+
 def _doctor() -> dict[str, Any]:
     installed = agents.detect_agents()
     settings = config.load_config()
+    runtime = detect_environment()
     return {
         "version": __version__,
         "platform": platform.platform(),
         "architecture": platform.machine(),
         "python": platform.python_version(),
-        "proot_indicators": Path("/proc/self/mountinfo").exists() and "proot" in Path("/proc/version").read_text(errors="ignore").lower(),
+        **runtime,
+        "proot_indicators": runtime["proot"],
         "termux_filesystem_accessible": Path("/data/data/com.termux/files/usr").exists(),
         "dependencies": {
             "python": True,
@@ -54,6 +113,32 @@ def _doctor() -> dict[str, Any]:
     }
 
 
+def _run_test_suite() -> int:
+    project = Path(__file__).resolve().parents[1]
+    tests = project / "tests"
+    if not (tests / "test_trmxai.py").is_file():
+        raise FileNotFoundError("Bundled tests are unavailable in this installation.")
+    with tempfile.TemporaryDirectory(prefix="trmxai-tests-") as directory:
+        home = Path(directory)
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(home),
+            "PYTHONPATH": str(project),
+            "TRMXAI_HOME": str(home / "state"),
+        }
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", str(tests), "-v"],
+            cwd=project,
+            env=env,
+            check=False,
+        )
+    return result.returncode
+
+
+def _default_install_target() -> str:
+    return os.environ.get("TRMXAI_INSTALL_ROOT", "/root/trmx-ai-ultimate")
+
+
 def _menu() -> int:
     options = [
         ("AI AGENTS", lambda: _json(agents.detect_agents())),
@@ -69,7 +154,7 @@ def _menu() -> int:
         ("BUDGET & USAGE", lambda: _json(budget.usage_report())),
         ("SCHEDULER", lambda: _json(scheduler.list_schedules(due_only=True))),
         ("PLUGINS", lambda: _json(plugins.list_plugins())),
-        ("UPDATE / ROLLBACK", lambda: print("Use: trmxai update --source <local-release>, rollback or uninstall --confirm")),
+        ("UPDATE / ROLLBACK", lambda: print("Use: trmxai update [--source <local-release>], rollback, or uninstall --confirm")),
         ("DIAGNOSTICS", lambda: _json(_doctor())),
         ("LOGS", lambda: print((config.home_dir() / "trmxai.log").read_text(encoding="utf-8") if (config.home_dir() / "trmxai.log").exists() else "No logs.")),
         ("EXIT", lambda: None),
@@ -166,11 +251,11 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--target")
     update = subs.add_parser("update")
     update.add_argument("--source")
-    update.add_argument("--target", default="/root/trmx-ai-ultimate")
+    update.add_argument("--target", default=_default_install_target())
     rollback = subs.add_parser("rollback")
-    rollback.add_argument("--target", default="/root/trmx-ai-ultimate")
+    rollback.add_argument("--target", default=_default_install_target())
     uninstall = subs.add_parser("uninstall")
-    uninstall.add_argument("--target", default="/root/trmx-ai-ultimate")
+    uninstall.add_argument("--target", default=_default_install_target())
     uninstall.add_argument("--confirm", action="store_true")
     budget_parser = subs.add_parser("budget")
     budget_parser.add_argument("action", choices=("show", "set"), nargs="?", default="show")
@@ -193,6 +278,7 @@ def build_parser() -> argparse.ArgumentParser:
     plugin_parser.add_argument("--timeout", type=int, default=120)
     for alias in ("aihub", "ai", "trmx"):
         subs.add_parser(alias)
+    subs.add_parser("test", help="Run the bundled offline test suite")
     return parser
 
 
@@ -222,6 +308,8 @@ def _handle(args: argparse.Namespace) -> int:
         result = _doctor()
         _json(result)
         return 0
+    elif command == "test":
+        return _run_test_suite()
     elif command == "models":
         settings = config.load_config()
         configured = settings["models"]
@@ -407,10 +495,16 @@ def _handle(args: argparse.Namespace) -> int:
         source = Path(__file__).resolve().parents[1]
         print(install_release(source, Path(args.target)))
     elif command == "update":
-        if not args.source:
-            raise ValueError("Provide a locally validated release source with --source.")
-        target, backup = update_release(Path(args.source), Path(args.target))
-        print(f"Updated {target}; previous release retained at {backup}")
+        if args.source:
+            target, backup = release_update.update_from_source(Path(args.source), Path(args.target))
+            print(f"Updated {target}" + (f"; previous release retained at {backup}" if backup else ""))
+        else:
+            result = release_update.update_from_github(Path(args.target))
+            if result is None:
+                print(f"Already running the latest stable release ({__version__}).")
+            else:
+                target, backup, tag = result
+                print(f"Updated to {tag} at {target}" + (f"; previous release retained at {backup}" if backup else ""))
     elif command == "rollback":
         target, backup = rollback_release(Path(args.target))
         print(f"Rolled back {target}" + (f"; previous release retained at {backup}" if backup else ""))
@@ -481,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return _handle(args)
-    except (OSError, RuntimeError, ValueError, LookupError, PermissionError) as exc:
+    except (OSError, RuntimeError, ValueError, LookupError, PermissionError, subprocess.TimeoutExpired) as exc:
         print(f"trmxai: error: {exc}", file=sys.stderr)
         return 2
 

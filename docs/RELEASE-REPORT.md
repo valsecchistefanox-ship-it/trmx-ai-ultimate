@@ -25,12 +25,12 @@ The native-Termux installer and update path are implemented and covered by autom
 - Test suite passed under both the Android-built Python 3.13.13 process inside PRoot and the installed CLI's Python 3.12.3 runtime.
 - `compileall`, shell syntax checks, CLI `--version`/`--help`, menu, doctor, backup smoke test, and an isolated `trmxai test` run passed.
 - A `py3-none-any` wheel built successfully using temporary PEP 517 build dependencies.
-- GitHub release-update behavior was tested with mocked release metadata/archive; no live update download was performed. Provider behavior used a local HTTP mock; no real API key, agent authentication, or paid/live provider call was used.
+- GitHub release-update behavior has mocked unit coverage and was also run against the published v0.3.0 release in a temporary installation: archive download, release tests, activation, and backup retention passed. This was not an update of the actual Termux installation. Provider behavior used a local HTTP mock; no real API key, agent authentication, or paid/live provider call was used.
 
 ## Not validated on the actual device
 
 - Running `./install-termux.sh` in native Termux, invoking `$PREFIX/bin/trmxai`, closing/reopening Termux, or reboot persistence.
 - Android-native `pkg install python` recovery path, native FTS5/file-lock behavior on the target device, and Android shared-storage permissions.
-- Live GitHub release update after publishing 0.3.0, provider connectivity, or agent responses.
+- Provider connectivity, real agent authentication/responses, or any paid call.
 
 On-device verification instructions are in [INSTALL.md](../INSTALL.md). Until those commands pass in native Termux and doctor reports `termux_native: true`, native compatibility remains unverified.

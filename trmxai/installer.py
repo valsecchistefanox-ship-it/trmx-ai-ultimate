@@ -78,11 +78,92 @@ def update_release(source: Path, target: Path) -> tuple[Path, Path]:
     if backup.exists() or backup.is_symlink():
         raise FileExistsError(f"Update backup already exists: {backup}")
     stage = _stage_release(source, target.parent)
-    os.replace(target, backup)
     try:
+        os.replace(target, backup)
         os.replace(stage, target)
     except BaseException:
-        os.replace(backup, target)
+        if backup.exists() and not target.exists():
+            os.replace(backup, target)
         shutil.rmtree(stage, ignore_errors=True)
         raise
     return target, backup
+
+
+def rollback_release(target: Path) -> tuple[Path, Path | None]:
+    target = target.expanduser().absolute()
+    if target.is_symlink():
+        raise ValueError(f"Refusing to roll back through a symlink: {target}")
+    if target.exists() and (not target.is_dir() or not (target / "trmxai" / "cli.py").is_file()):
+        raise ValueError(f"Not an installed TRMX release: {target}")
+    candidates = [
+        item
+        for pattern in (f"{target.name}.backup-*", f"{target.name}.uninstalled-*")
+        for item in target.parent.glob(pattern)
+        if not item.is_symlink() and item.is_dir() and (item / "trmxai" / "cli.py").is_file()
+    ]
+    if not candidates:
+        raise FileNotFoundError(f"No valid rollback backup exists for {target}.")
+    previous = max(candidates, key=lambda item: item.stat().st_mtime_ns)
+    if not target.exists():
+        os.replace(previous, target)
+        return target, None
+    current = target.with_name(
+        f"{target.name}.backup-{time.strftime('%Y%m%d%H%M%S')}-{time.time_ns() % 1_000_000:06d}-rollback"
+    )
+    if current.exists() or current.is_symlink():
+        raise FileExistsError(f"Rollback destination already exists: {current}")
+    os.replace(target, current)
+    try:
+        os.replace(previous, target)
+    except BaseException:
+        os.replace(current, target)
+        raise
+    return target, current
+
+
+def uninstall_release(target: Path, *, confirmed: bool = False) -> Path:
+    if not confirmed:
+        raise PermissionError("Uninstall moves the installation and removes its owned launchers; pass --confirm.")
+    target = target.expanduser().absolute()
+    if target.is_symlink():
+        raise ValueError(f"Refusing to uninstall through a symlink: {target}")
+    target = target.resolve(strict=True)
+    if not target.is_dir() or not (target / "trmxai" / "cli.py").is_file():
+        raise ValueError(f"Not an installed TRMX release: {target}")
+    quarantine = target.with_name(
+        f"{target.name}.uninstalled-{time.strftime('%Y%m%d%H%M%S')}-{time.time_ns() % 1_000_000:06d}"
+    )
+    if quarantine.exists() or quarantine.is_symlink():
+        raise FileExistsError(f"Uninstall archive already exists: {quarantine}")
+    owned_links: list[Path] = []
+    if target == Path("/root/trmx-ai-ultimate"):
+        expected = target / "bin" / "trmxai"
+        for name in ("trmxai", "ai", "trmx"):
+            link = Path("/usr/local/bin") / name
+            if link.is_symlink() and link.resolve(strict=False) == expected:
+                owned_links.append(link)
+    termux_launcher = Path("/data/data/com.termux/files/usr/bin/aihub")
+    expected_termux = (
+        "#!/data/data/com.termux/files/usr/bin/sh\n"
+        "set -eu\n"
+        f"exec /data/data/com.termux/files/usr/bin/proot-distro login ubuntu -- {target}/bin/aihub \"$@\"\n"
+    )
+    remove_termux = (
+        target == Path("/root/trmx-ai-ultimate")
+        and termux_launcher.is_file()
+        and termux_launcher.read_text(encoding="utf-8") == expected_termux
+    )
+    os.replace(target, quarantine)
+    removed_links: list[Path] = []
+    try:
+        for link in owned_links:
+            link.unlink()
+            removed_links.append(link)
+        if remove_termux:
+            termux_launcher.unlink()
+    except OSError:
+        os.replace(quarantine, target)
+        for link in removed_links:
+            link.symlink_to(target / "bin" / "trmxai")
+        raise
+    return quarantine

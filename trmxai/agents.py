@@ -8,6 +8,14 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from . import budget
+
+PLAN_COMMANDS = {
+    "agy": lambda prompt: ["agy", "--print", prompt, "--mode", "plan"],
+    "copilot": lambda prompt: ["copilot", "--prompt", prompt, "--mode", "plan"],
+    "gemini": lambda prompt: ["gemini", "--prompt", prompt, "--approval-mode", "plan"],
+}
+
 
 @dataclass(frozen=True)
 class Agent:
@@ -82,3 +90,75 @@ def run_agent(command: str, args: list[str], cwd: Path, *, approved: bool = Fals
         env=safe_env,
     )
     return f"exit={result.returncode}\n{result.stdout}{result.stderr}"
+
+
+def run_plan(
+    command: str,
+    prompt: str,
+    cwd: Path,
+    *,
+    external_confirmed: bool = False,
+    paid_confirmed: bool = False,
+    unknown_cost_confirmed: bool = False,
+    timeout: int = 300,
+) -> dict[str, str | int]:
+    if command not in PLAN_COMMANDS:
+        raise ValueError(f"No verified non-interactive plan adapter for {command}.")
+    if not external_confirmed:
+        raise PermissionError("This prompt sends project context to an external provider; pass --confirm-external.")
+    if not paid_confirmed:
+        raise PermissionError("CLI use may consume a paid subscription or quota; pass --confirm-paid.")
+    if not prompt.strip():
+        raise ValueError("Prompt cannot be empty.")
+    executable = shutil.which(command)
+    if not executable:
+        raise FileNotFoundError(f"Agent is not installed: {command}")
+    usage_model = {"id": command, "provider": command, "access": "premium"}
+    input_tokens = budget.estimate_tokens(prompt)
+    reservation = budget.reserve_call(
+        usage_model,
+        input_tokens,
+        paid_confirmed=True,
+        unknown_cost_confirmed=unknown_cost_confirmed,
+    )
+    workdir = cwd.expanduser().resolve(strict=True)
+    if not workdir.is_dir():
+        raise NotADirectoryError(workdir)
+    args = PLAN_COMMANDS[command](prompt)
+    args[0] = executable
+    environment = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "TERM": os.environ.get("TERM", "dumb"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+    }
+    try:
+        result = subprocess.run(
+            args,
+            cwd=workdir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=max(1, min(timeout, 1800)),
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        budget.finish_call(reservation["id"], usage_model, input_tokens, 0, failed=True)
+        raise TimeoutError(f"{command} did not finish within {timeout} seconds.") from None
+    except KeyboardInterrupt:
+        budget.finish_call(reservation["id"], usage_model, input_tokens, 0, failed=True)
+        raise
+    except OSError:
+        budget.cancel_reservation(reservation["id"])
+        raise
+    output = (result.stdout + result.stderr).strip()
+    budget.finish_call(
+        reservation["id"],
+        usage_model,
+        input_tokens,
+        budget.estimate_tokens(output) if output else 0,
+        failed=result.returncode != 0,
+    )
+    if not output:
+        raise RuntimeError(f"{command} exited {result.returncode} without output.")
+    return {"agent": command, "exit_code": result.returncode, "output": output[:200_000]}

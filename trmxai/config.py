@@ -16,7 +16,11 @@ DEFAULTS: dict[str, Any] = {
     "providers": [],
     "tasks": [],
     "projects": [],
-    "budget": {"daily": 0.0, "monthly": 0.0, "spent_daily": 0.0, "spent_monthly": 0.0},
+    "budget": {"daily": 0.0, "monthly": 0.0, "unknown_calls_daily": 0},
+    "usage": [],
+    "reservations": [],
+    "schedules": [],
+    "plugins": [],
 }
 
 
@@ -45,7 +49,10 @@ def load_config() -> dict[str, Any]:
         raise RuntimeError(f"Cannot read configuration {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise RuntimeError(f"Configuration must be a JSON object: {path}")
-    return {**json.loads(json.dumps(DEFAULTS)), **data}
+    merged = {**json.loads(json.dumps(DEFAULTS)), **data}
+    if isinstance(data.get("budget"), dict):
+        merged["budget"] = {**DEFAULTS["budget"], **data["budget"]}
+    return merged
 
 
 def save_config(data: dict[str, Any]) -> Path:

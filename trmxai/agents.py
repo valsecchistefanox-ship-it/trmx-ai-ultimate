@@ -113,6 +113,9 @@ def run_plan(
     executable = shutil.which(command)
     if not executable:
         raise FileNotFoundError(f"Agent is not installed: {command}")
+    workdir = cwd.expanduser().resolve(strict=True)
+    if not workdir.is_dir():
+        raise NotADirectoryError(workdir)
     usage_model = {"id": command, "provider": command, "access": "premium"}
     input_tokens = budget.estimate_tokens(prompt)
     reservation = budget.reserve_call(
@@ -121,9 +124,6 @@ def run_plan(
         paid_confirmed=True,
         unknown_cost_confirmed=unknown_cost_confirmed,
     )
-    workdir = cwd.expanduser().resolve(strict=True)
-    if not workdir.is_dir():
-        raise NotADirectoryError(workdir)
     args = PLAN_COMMANDS[command](prompt)
     args[0] = executable
     environment = {

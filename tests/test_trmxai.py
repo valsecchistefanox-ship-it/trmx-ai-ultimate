@@ -65,6 +65,36 @@ class TermuxEnvironmentTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
 
 
+class CliSmokeTests(unittest.TestCase):
+    def test_version_help_and_menu_startup(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            with self.assertRaises(SystemExit) as version:
+                cli.main(["--version"])
+            self.assertEqual(version.exception.code, 0)
+            self.assertIn("0.3.1", output.getvalue())
+
+            output.seek(0)
+            output.truncate()
+            with self.assertRaises(SystemExit) as help_result:
+                cli.main(["--help"])
+            self.assertEqual(help_result.exception.code, 0)
+            self.assertIn("usage:", output.getvalue().lower())
+
+            output.seek(0)
+            output.truncate()
+            with patch("builtins.input", side_effect=EOFError):
+                self.assertEqual(cli.main([]), 0)
+            self.assertIn("TRMX AI ULTIMATE", output.getvalue())
+
+    def test_user_input_error_returns_cli_error_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            error = StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(cli.main(["memory", "search", directory]), 2)
+            self.assertIn("trmxai: error: Provide search terms.", error.getvalue())
+
+
 class RouterTests(unittest.TestCase):
     def setUp(self):
         self.models = [
@@ -310,6 +340,23 @@ class PluginTests(unittest.TestCase):
 
 
 class AgentExecutionTests(unittest.TestCase):
+    def test_invalid_working_directory_does_not_leave_budget_reservation(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"TRMXAI_HOME": directory}
+        ):
+            budget.set_limits(0, 0, 1)
+            with patch.object(agents.shutil, "which", return_value="/usr/bin/gemini"):
+                with self.assertRaises(FileNotFoundError):
+                    agents.run_plan(
+                        "gemini",
+                        "review this",
+                        Path(directory) / "missing",
+                        external_confirmed=True,
+                        paid_confirmed=True,
+                        unknown_cost_confirmed=True,
+                    )
+            self.assertEqual(budget.usage_report()["pending_requests"], 0)
+
     def test_plan_adapter_requires_consent_and_strips_api_environment(self):
         completed = subprocess.CompletedProcess(["gemini"], 0, "plan-result", "")
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"TRMXAI_HOME": directory, "GEMINI_API_KEY": "secret-value"}):
@@ -434,7 +481,7 @@ class InstallerTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(version.returncode, 0)
-            self.assertEqual(version.stdout.strip(), "0.3.0")
+            self.assertEqual(version.stdout.strip(), "0.3.1")
             global_bin = Path(directory) / "global-bin"
             global_bin.mkdir()
             global_command = global_bin / "trmxai"
@@ -446,7 +493,7 @@ class InstallerTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(linked_version.returncode, 0, linked_version.stderr)
-            self.assertEqual(linked_version.stdout.strip(), "0.3.0")
+            self.assertEqual(linked_version.stdout.strip(), "0.3.1")
             menu = subprocess.run(
                 [str(target / "bin" / "aihub")],
                 input="q\n",
@@ -530,7 +577,7 @@ class TermuxInstallerTests(unittest.TestCase):
                 [str(command), "--version"], capture_output=True, text=True, check=False
             )
             self.assertEqual(launched.returncode, 0, launched.stderr)
-            self.assertEqual(launched.stdout.strip(), "0.3.0")
+            self.assertEqual(launched.stdout.strip(), "0.3.1")
             second = self._run_installer(prefix)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn("already installed", second.stdout)
@@ -549,15 +596,15 @@ class TermuxInstallerTests(unittest.TestCase):
                 return {name for name in names if name in {".git", ".backup", "bin", "__pycache__"}}
 
             shutil.copytree(ROOT, source, ignore=ignore)
-            (source / "trmxai" / "__init__.py").write_text('"""TRMX AI ULTIMATE."""\n\n__version__ = "0.3.1"\n')
+            (source / "trmxai" / "__init__.py").write_text('"""TRMX AI ULTIMATE."""\n\n__version__ = "0.3.2"\n')
             metadata = (source / "pyproject.toml").read_text()
-            (source / "pyproject.toml").write_text(metadata.replace('version = "0.3.0"', 'version = "0.3.1"'))
+            (source / "pyproject.toml").write_text(metadata.replace('version = "0.3.1"', 'version = "0.3.2"'))
             updated = self._run_installer(prefix, source)
             self.assertEqual(updated.returncode, 0, updated.stderr)
             self.assertIn("Previous installation retained", updated.stdout)
             self.assertEqual(
                 subprocess.run([str(prefix / "bin" / "trmxai"), "--version"], capture_output=True, text=True).stdout.strip(),
-                "0.3.1",
+                "0.3.2",
             )
             self.assertEqual(len(list((prefix / "opt").glob("trmx-ai-ultimate.backup-*"))), 1)
 
@@ -618,7 +665,7 @@ class ReleaseUpdateTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            self.assertEqual(version.stdout.strip(), "0.3.0")
+            self.assertEqual(version.stdout.strip(), "0.3.1")
             self.assertEqual(list(Path(directory).glob("installed.backup-*")), [])
 
     def test_github_release_update_tests_and_backs_up_before_activation(self):
@@ -639,8 +686,8 @@ class ReleaseUpdateTests(unittest.TestCase):
                     relative = item.relative_to(ROOT).as_posix()
                     bundle.add(item, arcname=f"release-root/{relative}", recursive=False)
         metadata = json.dumps({
-            "tag_name": "v0.3.0",
-            "tarball_url": "https://api.github.com/repos/valsecchistefanox-ship-it/trmx-ai-ultimate/tarball/v0.3.0",
+            "tag_name": "v0.3.1",
+            "tarball_url": "https://api.github.com/repos/valsecchistefanox-ship-it/trmx-ai-ultimate/tarball/v0.3.1",
             "draft": False,
             "prerelease": False,
         }).encode()
@@ -654,7 +701,7 @@ class ReleaseUpdateTests(unittest.TestCase):
             self.assertIsNotNone(result)
             self.assertEqual(result[0], target)
             self.assertTrue(result[1].is_dir())
-            self.assertEqual(result[2], "v0.3.0")
+            self.assertEqual(result[2], "v0.3.1")
             run_tests.assert_called_once()
             self.assertEqual(request.call_count, 2)
 

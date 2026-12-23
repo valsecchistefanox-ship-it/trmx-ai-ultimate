@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Fix agent plan validation so invalid working directories do not leave budget reservations pending.
+- Add CLI startup, menu, and error-reporting smoke tests.
+
 ## 0.3.0
 
 - Added a native Termux ARM64 installer with strict Android/Termux/PRoot checks, isolated staging, smoke checks, safe command ownership, idempotent installs, and retained backups.
